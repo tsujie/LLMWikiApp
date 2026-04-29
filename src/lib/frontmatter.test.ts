@@ -86,7 +86,7 @@ describe("parseFrontmatter", () => {
 
   it("matches the real Accumulibacter frontmatter (block array of paths)", () => {
     const content =
-      `---\ntype: entity\ntitle: "Accumulibacter"\ncreated: 2026-04-09\nupdated: 2026-04-09\ntags: [microorganism, PAO, DPAO, phosphorus-removal, Betaproteobacteria]\nrelated:\n  - wiki/entities/dpao.md\n  - wiki/entities/paos.md\n  - wiki/concepts/denitrifying-phosphorus-removal.md\nsources: ["research-foo-2026-04-09.md"]\n---\n\n# Body`
+      `---\ntype: entity\ntitle: "Accumulibacter"\ncreated: 2026-04-09\nupdated: 2026-04-09\ntags: [microorganism, PAO, DPAO, phosphorus-removal, Betaproteobacteria]\nrelated:\n  - wiki/entities/dpao.md\n  - wiki/entities/paos.md\n  - wiki/concepts/denitrifying-phosphorus-removal.md\nsources: ["[[research-foo-2026-04-09.md]]"]\n---\n\n# Body`
     const r = parseFrontmatter(content)
     expect(r.frontmatter?.type).toBe("entity")
     expect(r.frontmatter?.title).toBe("Accumulibacter")
@@ -95,13 +95,13 @@ describe("parseFrontmatter", () => {
       "wiki/entities/paos.md",
       "wiki/concepts/denitrifying-phosphorus-removal.md",
     ])
-    expect(r.frontmatter?.sources).toEqual(["research-foo-2026-04-09.md"])
+    expect(r.frontmatter?.sources).toEqual(["[[research-foo-2026-04-09.md]]"])
     expect(r.body).toBe("# Body")
   })
 
   it("matches the real Nitrospira frontmatter (all inline arrays, CJK tags)", () => {
     const content =
-      `---\ntype: entity\ntitle: Nitrospira\ncreated: 2026-04-07\nupdated: 2026-04-07\ntags: [污水处理, 功能微生物, 亚硝酸盐氧化细菌, NOB优势菌]\nrelated: [nitrite-oxidizing-bacteria, nitrifying-bacteria, nh3-n]\nsources: ["research--2026-04-07.md"]\n---\n`
+      `---\ntype: entity\ntitle: Nitrospira\ncreated: 2026-04-07\nupdated: 2026-04-07\ntags: [污水处理, 功能微生物, 亚硝酸盐氧化细菌, NOB优势菌]\nrelated: [nitrite-oxidizing-bacteria, nitrifying-bacteria, nh3-n]\nsources: ["[[research--2026-04-07.md]]"]\n---\n`
     const r = parseFrontmatter(content)
     expect(r.frontmatter?.type).toBe("entity")
     expect(r.frontmatter?.title).toBe("Nitrospira")
@@ -113,7 +113,7 @@ describe("parseFrontmatter", () => {
       "nitrifying-bacteria",
       "nh3-n",
     ])
-    expect(r.frontmatter?.sources).toEqual(["research--2026-04-07.md"])
+    expect(r.frontmatter?.sources).toEqual(["[[research--2026-04-07.md]]"])
   })
 
   it("locates a frontmatter block prefixed by a stray code fence line (LLM corruption)", () => {
@@ -172,7 +172,7 @@ describe("parseFrontmatter", () => {
 
   it("matches the real BOD entity frontmatter (quoted wikilink items in block array)", () => {
     const content =
-      `---\ntype: entity\ntitle: BOD（生化需氧量）\ncreated: 2026-04-07\nupdated: 2026-04-07\ntags: [水质指标, 环境监测, 污水处理, 核心参数]\nrelated:\n  - "[[nh3-n]]"\n  - "[[soft-sensor-watertreatment]]"\n  - "[[ai-effluent-water-quality-prediction]]"\n  - "[[digital-twin-wastewater]]"\nsources: ["research-ai-2026-04-07.md"]\n---\n\n# Body`
+      `---\ntype: entity\ntitle: BOD（生化需氧量）\ncreated: 2026-04-07\nupdated: 2026-04-07\ntags: [水质指标, 环境监测, 污水处理, 核心参数]\nrelated:\n  - "[[nh3-n]]"\n  - "[[soft-sensor-watertreatment]]"\n  - "[[ai-effluent-water-quality-prediction]]"\n  - "[[digital-twin-wastewater]]"\nsources: ["[[research-ai-2026-04-07.md]]"]\n---\n\n# Body`
     const r = parseFrontmatter(content)
     expect(r.frontmatter?.title).toBe("BOD（生化需氧量）")
     expect(r.frontmatter?.related).toEqual([

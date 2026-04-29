@@ -17,12 +17,22 @@
  */
 
 /**
+ * Strip `[[` / `]]` wikilink wrappers from a source name, if present.
+ * `"[[foo.md]]"` → `"foo.md"`, `"foo.md"` → `"foo.md"`.
+ */
+function stripWikilink(s: string): string {
+  const m = s.match(/^\[\[(.+?)\]\]$/)
+  return m ? m[1] : s
+}
+
+/**
  * Extract `sources: [...]` from the YAML frontmatter of a wiki page.
  * Returns `[]` when no sources line is found or parsing fails.
  *
- * Handles both single-line form (`sources: ["a.md", "b.md"]`) and the
- * multi-line YAML list form (`sources:\n  - a.md\n  - b.md`). Single
- * and double quotes on items are stripped; bare items are accepted.
+ * Handles both single-line form (`sources: ["[[a.md]]", "[[b.md]]"]`)
+ * and the multi-line YAML list form (`sources:\n  - "[[a.md]]"`), as
+ * well as legacy unlinked forms. Wikilink wrappers and quotes are
+ * stripped so callers always receive bare filenames.
  */
 export function parseSources(content: string): string[] {
   const fmMatch = content.match(/^---\n([\s\S]*?)\n---/)
@@ -34,19 +44,35 @@ export function parseSources(content: string): string[] {
     const out: string[] = []
     for (const line of multi[1].split("\n")) {
       const m = line.match(/^\s+-\s+["']?(.+?)["']?\s*$/)
-      if (m && m[1]) out.push(m[1].trim())
+      if (m && m[1]) out.push(stripWikilink(m[1].trim()))
     }
     return out
   }
 
-  // Inline form: `sources: ["a.md", "b.md"]` or `sources: []`.
-  const inline = fm.match(/^sources:\s*\[([^\]]*)\]/m)
+  // Inline form: `sources: ["[[a.md]]", "[[b.md]]"]` or legacy `sources: ["a.md"]` or `sources: []`.
+  const inline = fm.match(/^sources:\s*(\[.*\])\s*$/m)
   if (!inline) return []
-  const body = inline[1].trim()
-  if (body === "") return []
-  return body
-    .split(",")
-    .map((s) => s.trim().replace(/^["']|["']$/g, ""))
+  const raw = inline[1]
+  // Strip the outer [ ]
+  const inner = raw.slice(1, -1).trim()
+  if (inner === "") return []
+  // Split on commas that are NOT inside [[ ]]
+  const items: string[] = []
+  let depth = 0
+  let current = ""
+  for (const ch of inner) {
+    if (ch === "[") depth++
+    else if (ch === "]") depth--
+    if (ch === "," && depth === 0) {
+      items.push(current)
+      current = ""
+    } else {
+      current += ch
+    }
+  }
+  if (current.trim()) items.push(current)
+  return items
+    .map((s) => stripWikilink(s.trim().replace(/^["']|["']$/g, "")))
     .filter((s) => s.length > 0)
 }
 
@@ -64,15 +90,15 @@ export function writeSources(content: string, sources: string[]): string {
   if (!fmMatch) return content
 
   const [, openDelim, fmBody, closeDelim] = fmMatch
-  const serialized = sources.map((s) => `"${s}"`).join(", ")
+  const serialized = sources.map((s) => `"[[${s}]]"`).join(", ")
   const newLine = `sources: [${serialized}]`
 
   // Prefer replacing an existing inline `sources:` line in-place so
   // field ordering within the frontmatter stays the same as the LLM
   // emitted it — users don't see fields shuffle around on every
   // re-ingest.
-  if (/^sources:\s*\[[^\]]*\]/m.test(fmBody)) {
-    const rewritten = fmBody.replace(/^sources:\s*\[[^\]]*\]/m, newLine)
+  if (/^sources:\s*\[.*\]\s*$/m.test(fmBody)) {
+    const rewritten = fmBody.replace(/^sources:\s*\[.*\]\s*$/m, newLine)
     return `${openDelim}${rewritten}${closeDelim}${content.slice(fmMatch[0].length)}`
   }
 

@@ -75,6 +75,11 @@ function extractFrontmatter(content: string): { title: string; type: string; sou
   const titleMatch = fm.match(/^title:\s*["']?(.+?)["']?\s*$/m)
   const typeMatch = fm.match(/^type:\s*["']?(.+?)["']?\s*$/m)
 
+  const stripWL = (s: string) => {
+    const m = s.match(/^\[\[(.+?)\]\]$/)
+    return m ? m[1] : s
+  }
+
   // Parse sources array from YAML frontmatter
   const sources: string[] = []
   const sourcesBlockMatch = fm.match(/^sources:\s*\n((?:\s+-\s+.+\n?)*)/m)
@@ -83,16 +88,16 @@ function extractFrontmatter(content: string): { title: string; type: string; sou
     for (const line of lines) {
       const itemMatch = line.match(/^\s+-\s+["']?(.+?)["']?\s*$/)
       if (itemMatch) {
-        sources.push(itemMatch[1])
+        sources.push(stripWL(itemMatch[1]))
       }
     }
   } else {
-    // Single-line: sources: ["a.pdf", "b.pdf"] or sources: [a.pdf]
-    const inlineMatch = fm.match(/^sources:\s*\[([^\]]*)\]/m)
+    // Single-line: sources: ["[[a.pdf]]", "[[b.pdf]]"] or legacy sources: ["a.pdf"]
+    const inlineMatch = fm.match(/^sources:\s*\[(.+)\]\s*$/m)
     if (inlineMatch) {
       const items = inlineMatch[1].split(",")
       for (const item of items) {
-        const trimmed = item.trim().replace(/^["']|["']$/g, "")
+        const trimmed = stripWL(item.trim().replace(/^["']|["']$/g, ""))
         if (trimmed) sources.push(trimmed)
       }
     }

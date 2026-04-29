@@ -2,7 +2,7 @@
  * Regression suite for the sources-merge helpers used during ingest.
  *
  * Why this exists: the stage-2 prompt tells the LLM to emit
- * `sources: ["<current>"]` on every FILE block, but doesn't feed the
+ * `sources: ["[[<current>]]"]` on every FILE block, but doesn't feed the
  * existing page's body in. Without this merge step, each re-ingest
  * would clobber the sources array to a single entry, and the
  * source-delete flow would later treat the page as single-sourced →
@@ -23,25 +23,29 @@ const WRAP = (fm: string, body = "body\n") => `---\n${fm}\n---\n${body}`
 
 // ── parseSources ────────────────────────────────────────────────────
 
-describe("parseSources — inline `sources: [...]`", () => {
-  it("extracts a single-entry array", () => {
-    expect(parseSources(WRAP('sources: ["a.md"]'))).toEqual(["a.md"])
+describe("parseSources — inline `sources: [...]` with wikilinks", () => {
+  it("extracts a single-entry wikilink array", () => {
+    expect(parseSources(WRAP('sources: ["[[a.md]]"]'))).toEqual(["a.md"])
   })
 
-  it("extracts a multi-entry array", () => {
-    expect(parseSources(WRAP('sources: ["a.md", "b.md"]'))).toEqual(["a.md", "b.md"])
+  it("extracts a multi-entry wikilink array", () => {
+    expect(parseSources(WRAP('sources: ["[[a.md]]", "[[b.md]]"]'))).toEqual(["a.md", "b.md"])
   })
 
-  it("handles single quotes", () => {
-    expect(parseSources(WRAP("sources: ['a.md', 'b.md']"))).toEqual(["a.md", "b.md"])
+  it("handles single quotes around wikilinks", () => {
+    expect(parseSources(WRAP("sources: ['[[a.md]]', '[[b.md]]']"))).toEqual(["a.md", "b.md"])
   })
 
-  it("handles bare (unquoted) entries", () => {
+  it("handles legacy bare (unquoted, no wikilink) entries", () => {
     expect(parseSources(WRAP("sources: [a.md, b.md]"))).toEqual(["a.md", "b.md"])
   })
 
+  it("handles legacy quoted entries without wikilinks", () => {
+    expect(parseSources(WRAP('sources: ["a.md", "b.md"]'))).toEqual(["a.md", "b.md"])
+  })
+
   it("handles no-space-after-comma", () => {
-    expect(parseSources(WRAP('sources: ["a.md","b.md"]'))).toEqual(["a.md", "b.md"])
+    expect(parseSources(WRAP('sources: ["[[a.md]]","[[b.md]]"]'))).toEqual(["a.md", "b.md"])
   })
 
   it("returns empty array for empty brackets", () => {
@@ -56,8 +60,8 @@ describe("parseSources — inline `sources: [...]`", () => {
     expect(parseSources("# heading\n\nbody")).toEqual([])
   })
 
-  it("handles CJK-named source files", () => {
-    expect(parseSources(WRAP('sources: ["测试.md", "test.md"]'))).toEqual([
+  it("handles CJK-named source files in wikilinks", () => {
+    expect(parseSources(WRAP('sources: ["[[测试.md]]", "[[test.md]]"]'))).toEqual([
       "测试.md",
       "test.md",
     ])
@@ -65,7 +69,14 @@ describe("parseSources — inline `sources: [...]`", () => {
 })
 
 describe("parseSources — multi-line YAML list form", () => {
-  it("extracts a multi-line list", () => {
+  it("extracts a multi-line list with wikilinks", () => {
+    const content = WRAP(
+      ["sources:", '  - "[[a.md]]"', '  - "[[b.md]]"'].join("\n"),
+    )
+    expect(parseSources(content)).toEqual(["a.md", "b.md"])
+  })
+
+  it("handles legacy multi-line entries without wikilinks", () => {
     const content = WRAP(
       ["sources:", "  - a.md", "  - b.md"].join("\n"),
     )
@@ -83,16 +94,24 @@ describe("parseSources — multi-line YAML list form", () => {
 // ── writeSources ────────────────────────────────────────────────────
 
 describe("writeSources", () => {
-  it("replaces an existing inline sources array", () => {
-    const before = WRAP('title: X\nsources: ["a.md"]')
+  it("replaces an existing inline sources array with wikilink format", () => {
+    const before = WRAP('title: X\nsources: ["[[a.md]]"]')
     const after = writeSources(before, ["a.md", "b.md"])
     expect(parseSources(after)).toEqual(["a.md", "b.md"])
+    expect(after).toContain('sources: ["[[a.md]]", "[[b.md]]"]')
     // Other frontmatter fields preserved.
     expect(after).toContain("title: X")
   })
 
+  it("replaces a legacy (non-wikilink) inline sources array", () => {
+    const before = WRAP('title: X\nsources: ["a.md"]')
+    const after = writeSources(before, ["a.md", "b.md"])
+    expect(parseSources(after)).toEqual(["a.md", "b.md"])
+    expect(after).toContain('sources: ["[[a.md]]", "[[b.md]]"]')
+  })
+
   it("preserves field order (sources stays in its original position)", () => {
-    const before = WRAP('title: X\nsources: ["a.md"]\ntags: []')
+    const before = WRAP('title: X\nsources: ["[[a.md]]"]\ntags: []')
     const after = writeSources(before, ["a.md", "b.md"])
     const fmLines = after
       .match(/^---\n([\s\S]*?)\n---/)![1]
@@ -105,17 +124,18 @@ describe("writeSources", () => {
     const before = WRAP("title: X\ntags: []")
     const after = writeSources(before, ["a.md"])
     expect(parseSources(after)).toEqual(["a.md"])
+    expect(after).toContain('sources: ["[[a.md]]"]')
     expect(after).toContain("title: X")
     expect(after).toContain("tags: []")
   })
 
-  it("collapses multi-line YAML list form into inline form", () => {
+  it("collapses multi-line YAML list form into inline wikilink form", () => {
     const before = WRAP(
       ["title: X", "sources:", "  - a.md", "  - b.md"].join("\n"),
     )
     const after = writeSources(before, ["a.md", "b.md", "c.md"])
     expect(parseSources(after)).toEqual(["a.md", "b.md", "c.md"])
-    expect(after).toContain('sources: ["a.md", "b.md", "c.md"]')
+    expect(after).toContain('sources: ["[[a.md]]", "[[b.md]]", "[[c.md]]"]')
     // Multi-line artefacts removed.
     expect(after).not.toMatch(/^\s+-\s+a\.md/m)
   })
@@ -127,7 +147,7 @@ describe("writeSources", () => {
 
   it("preserves the body of the document", () => {
     const before = WRAP(
-      'title: X\nsources: ["a.md"]',
+      'title: X\nsources: ["[[a.md]]"]',
       "# Title\n\nLots of prose here.\nAnd more prose.",
     )
     const after = writeSources(before, ["a.md", "b.md"])
@@ -177,13 +197,13 @@ describe("mergeSourcesLists", () => {
 
 describe("mergeSourcesIntoContent — happy paths", () => {
   it("returns newContent unchanged when page is new (no existingContent)", () => {
-    const newContent = WRAP('sources: ["test2.md"]')
+    const newContent = WRAP('sources: ["[[test2.md]]"]')
     expect(mergeSourcesIntoContent(newContent, null)).toBe(newContent)
   })
 
   it("merges sources when the page already exists with a different source", () => {
-    const existing = WRAP('sources: ["test1.md"]', "old body")
-    const incoming = WRAP('sources: ["test2.md"]', "fresh body from re-ingest")
+    const existing = WRAP('sources: ["[[test1.md]]"]', "old body")
+    const incoming = WRAP('sources: ["[[test2.md]]"]', "fresh body from re-ingest")
     const merged = mergeSourcesIntoContent(incoming, existing)
     expect(parseSources(merged)).toEqual(["test1.md", "test2.md"])
     // Body is the NEW body — this function only rewrites the sources
@@ -193,36 +213,30 @@ describe("mergeSourcesIntoContent — happy paths", () => {
   })
 
   it("idempotent: merging the same current source is a no-op on sources", () => {
-    const existing = WRAP('sources: ["test1.md", "test2.md"]')
-    const incoming = WRAP('sources: ["test1.md"]')
+    const existing = WRAP('sources: ["[[test1.md]]", "[[test2.md]]"]')
+    const incoming = WRAP('sources: ["[[test1.md]]"]')
     const merged = mergeSourcesIntoContent(incoming, existing)
     expect(parseSources(merged)).toEqual(["test1.md", "test2.md"])
   })
 
   it("short-circuits (returns newContent verbatim) when old is a subset of new", () => {
-    // Covers the no-op optimization branch: when the merged list
-    // equals newSources element-for-element, the function should hand
-    // back the unchanged newContent string (same reference, no
-    // rewrite). Exercises the `merged === newSources` fast path.
-    const existing = WRAP('sources: ["a.md"]')
-    const incoming = WRAP('sources: ["a.md"]', "body content")
+    const existing = WRAP('sources: ["[[a.md]]"]')
+    const incoming = WRAP('sources: ["[[a.md]]"]', "body content")
     const merged = mergeSourcesIntoContent(incoming, existing)
     // Same reference — no writeSources call happened.
     expect(merged).toBe(incoming)
   })
 
   it("handles case-insensitive source filenames (keeps original casing)", () => {
-    const existing = WRAP('sources: ["Test1.md"]')
-    const incoming = WRAP('sources: ["test1.md"]')
+    const existing = WRAP('sources: ["[[Test1.md]]"]')
+    const incoming = WRAP('sources: ["[[test1.md]]"]')
     const merged = mergeSourcesIntoContent(incoming, existing)
-    // Should be a single entry with the existing (original) casing,
-    // not a duplicate.
     expect(parseSources(merged)).toEqual(["Test1.md"])
   })
 
   it("appends the new source to an already multi-source page", () => {
-    const existing = WRAP('sources: ["a.md", "b.md"]')
-    const incoming = WRAP('sources: ["c.md"]')
+    const existing = WRAP('sources: ["[[a.md]]", "[[b.md]]"]')
+    const incoming = WRAP('sources: ["[[c.md]]"]')
     const merged = mergeSourcesIntoContent(incoming, existing)
     expect(parseSources(merged)).toEqual(["a.md", "b.md", "c.md"])
   })
@@ -230,22 +244,18 @@ describe("mergeSourcesIntoContent — happy paths", () => {
 
 describe("mergeSourcesIntoContent — degenerate inputs", () => {
   it("is a no-op when existingContent has no sources field at all", () => {
-    // Pre-0.3.x pages without sources field should not spontaneously
-    // acquire phantom sources from the existing file.
     const existing = WRAP("title: X")
-    const incoming = WRAP('sources: ["test2.md"]')
+    const incoming = WRAP('sources: ["[[test2.md]]"]')
     expect(mergeSourcesIntoContent(incoming, existing)).toBe(incoming)
   })
 
   it("is a no-op when existingContent is empty string", () => {
-    const incoming = WRAP('sources: ["test2.md"]')
+    const incoming = WRAP('sources: ["[[test2.md]]"]')
     expect(mergeSourcesIntoContent(incoming, "")).toBe(incoming)
   })
 
   it("tolerates newContent missing a sources field (LLM slipup)", () => {
-    // If the LLM forgot to emit sources in the new content but the
-    // existing page has one, we should NOT drop the existing sources.
-    const existing = WRAP('sources: ["test1.md"]')
+    const existing = WRAP('sources: ["[[test1.md]]"]')
     const incomingNoSources = WRAP("title: X")
     const merged = mergeSourcesIntoContent(incomingNoSources, existing)
     expect(parseSources(merged)).toEqual(["test1.md"])
@@ -253,7 +263,7 @@ describe("mergeSourcesIntoContent — degenerate inputs", () => {
 
   it("tolerates existingContent with no frontmatter at all", () => {
     const existing = "# legacy non-frontmatter page"
-    const incoming = WRAP('sources: ["test2.md"]')
+    const incoming = WRAP('sources: ["[[test2.md]]"]')
     expect(mergeSourcesIntoContent(incoming, existing)).toBe(incoming)
   })
 })
@@ -262,28 +272,18 @@ describe("mergeSourcesIntoContent — degenerate inputs", () => {
 
 describe("Regression: the data-loss path in the user's diagnosis", () => {
   it("two ingests against the same page result in union, not last-wins", () => {
-    // Step 1 of user's failure scenario: ingest test1.md creates
-    // attention.md with sources=[test1.md].
     const afterFirstIngest = mergeSourcesIntoContent(
-      WRAP('title: Attention\nsources: ["test1.md"]', "content from test1"),
+      WRAP('title: Attention\nsources: ["[[test1.md]]"]', "content from test1"),
       null,
     )
     expect(parseSources(afterFirstIngest)).toEqual(["test1.md"])
 
-    // Step 2: ingest test2.md, which also covers attention. LLM emits
-    // `sources: ["test2.md"]` per the prompt template, but we merge
-    // before writing — so the on-disk sources field becomes BOTH.
     const afterSecondIngest = mergeSourcesIntoContent(
-      WRAP('title: Attention\nsources: ["test2.md"]', "content from test2"),
+      WRAP('title: Attention\nsources: ["[[test2.md]]"]', "content from test2"),
       afterFirstIngest,
     )
     expect(parseSources(afterSecondIngest)).toEqual(["test1.md", "test2.md"])
 
-    // Step 3: user later deletes test2.md. sources-view's deletion
-    // flow reads sources = ["test1.md", "test2.md"] (length 2),
-    // recognises the page is shared, and keeps it on disk — no data
-    // loss. Before this fix, step 2 would have clobbered sources to
-    // just ["test2.md"], and step 3 would have deleted the page.
     const remainingSourcesAfterDeletingTest2 = parseSources(afterSecondIngest)
       .filter((s) => s.toLowerCase() !== "test2.md")
     expect(remainingSourcesAfterDeletingTest2).toEqual(["test1.md"])
@@ -291,20 +291,18 @@ describe("Regression: the data-loss path in the user's diagnosis", () => {
 
   it("three-way re-ingest: each ingest contributes its own source to the union", () => {
     let page = mergeSourcesIntoContent(
-      WRAP('sources: ["a.md"]', "body v1"),
+      WRAP('sources: ["[[a.md]]"]', "body v1"),
       null,
     )
     page = mergeSourcesIntoContent(
-      WRAP('sources: ["b.md"]', "body v2"),
+      WRAP('sources: ["[[b.md]]"]', "body v2"),
       page,
     )
     page = mergeSourcesIntoContent(
-      WRAP('sources: ["c.md"]', "body v3"),
+      WRAP('sources: ["[[c.md]]"]', "body v3"),
       page,
     )
     expect(parseSources(page)).toEqual(["a.md", "b.md", "c.md"])
-    // Body is always the most recent emission — we don't diff-merge
-    // the body, only the sources list.
     expect(page).toContain("body v3")
     expect(page).not.toContain("body v1")
     expect(page).not.toContain("body v2")
