@@ -43,6 +43,7 @@ export interface SettingsDraft {
 
   // Output preferences
   outputLanguage: string
+  ingestUpdateMode: "rewrite" | "append"
   maxHistoryMessages: number
 
   // UI

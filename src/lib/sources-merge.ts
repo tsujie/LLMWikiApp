@@ -172,3 +172,106 @@ export function mergeSourcesIntoContent(
   }
   return writeSources(newContent, merged)
 }
+
+// ── Append-mode helpers ───────────────────────────────────────────
+
+/**
+ * Split a markdown document into its frontmatter block (including
+ * delimiters) and body text.
+ */
+function splitFrontmatterAndBody(content: string): {
+  frontmatter: string
+  body: string
+} {
+  const m = content.match(/^(---\n[\s\S]*?\n---)\n?/)
+  if (!m) return { frontmatter: "", body: content }
+  return {
+    frontmatter: m[1],
+    body: content.slice(m[0].length),
+  }
+}
+
+/**
+ * Build a set of normalized lines from a body string for dedup
+ * comparison. Headings and blank lines are excluded — they're
+ * structural, not knowledge.
+ */
+function buildLineSet(body: string): Set<string> {
+  const set = new Set<string>()
+  for (const line of body.split("\n")) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    if (trimmed.startsWith("#")) continue
+    set.add(trimmed.toLowerCase())
+  }
+  return set
+}
+
+/**
+ * Append-mode merge for content pages. Keeps the existing page body
+ * intact and appends only genuinely new lines from the LLM's output,
+ * under an H2 heading with source + date attribution.
+ *
+ * - Sources frontmatter is merged (same as rewrite mode).
+ * - Existing frontmatter fields (title, tags, related, etc.) are
+ *   preserved from the on-disk version.
+ * - If every line in the new body already exists, only the sources
+ *   field is updated (no body append).
+ *
+ * For new pages (existingContent is null), returns newContent as-is.
+ */
+export function appendNewContent(
+  newContent: string,
+  existingContent: string | null,
+  sourceFileName: string,
+): string {
+  // New page — write as-is
+  if (!existingContent) return newContent
+
+  const { body: existingBody } = splitFrontmatterAndBody(existingContent)
+
+  // No existing body — treat as new page
+  if (!existingBody.trim()) return newContent
+
+  // 1. Merge sources into the EXISTING content's frontmatter
+  const oldSources = parseSources(existingContent)
+  const newSources = parseSources(newContent)
+  const merged = mergeSourcesLists(oldSources, newSources)
+  const withMergedSources = writeSources(existingContent, merged)
+
+  // 2. Deduplicate: find lines in new body not present in existing
+  const { body: newBody } = splitFrontmatterAndBody(newContent)
+  const existingLines = buildLineSet(existingBody)
+
+  const uniqueLines: string[] = []
+  for (const line of newBody.split("\n")) {
+    const trimmed = line.trim()
+    // Keep blank lines between unique content
+    if (!trimmed) {
+      if (uniqueLines.length > 0 && uniqueLines[uniqueLines.length - 1].trim()) {
+        uniqueLines.push(line)
+      }
+      continue
+    }
+    // Skip headings — structural, not knowledge
+    if (trimmed.startsWith("#")) continue
+    // Skip if already present
+    if (existingLines.has(trimmed.toLowerCase())) continue
+    uniqueLines.push(line)
+  }
+
+  // Trim trailing blank lines
+  while (uniqueLines.length > 0 && !uniqueLines[uniqueLines.length - 1].trim()) {
+    uniqueLines.pop()
+  }
+
+  // 3. If nothing new, just return with merged sources
+  if (uniqueLines.length === 0) return withMergedSources
+
+  // 4. Append under an attribution heading
+  const date = new Date().toISOString().slice(0, 10)
+  const attribution = `## Update ${date} (from [[${sourceFileName}]])`
+  const appendBlock = `\n\n${attribution}\n\n${uniqueLines.join("\n")}\n`
+
+  return withMergedSources.trimEnd() + appendBlock
+}

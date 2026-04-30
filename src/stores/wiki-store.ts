@@ -118,6 +118,14 @@ type OutputLanguage =
   | "Thai"
 
 /**
+ * How existing wiki pages are updated when re-ingested.
+ * "rewrite" = replace the entire body (current default behavior).
+ * "append"  = keep existing body, append only new deduplicated lines
+ *             with source attribution.
+ */
+type IngestUpdateMode = "rewrite" | "append"
+
+/**
  * Per-preset saved fields. Each entry survives turning the preset off
  * and coming back — users don't have to re-enter an API key when they
  * briefly switch to a different provider.
@@ -163,6 +171,7 @@ interface WikiState {
   embeddingConfig: EmbeddingConfig
   multimodalConfig: MultimodalConfig
   outputLanguage: OutputLanguage
+  ingestUpdateMode: IngestUpdateMode
   dataVersion: number
 
   setProject: (project: WikiProject | null) => void
@@ -179,6 +188,7 @@ interface WikiState {
   setEmbeddingConfig: (config: EmbeddingConfig) => void
   setMultimodalConfig: (config: MultimodalConfig) => void
   setOutputLanguage: (lang: OutputLanguage) => void
+  setIngestUpdateMode: (mode: IngestUpdateMode) => void
   bumpDataVersion: () => void
 }
 
@@ -240,6 +250,7 @@ export const useWikiStore = create<WikiState>((set) => ({
   },
 
   outputLanguage: "auto",
+  ingestUpdateMode: "rewrite",
 
   setLlmConfig: (llmConfig) => set({ llmConfig }),
   setProviderConfigs: (providerConfigs) => set({ providerConfigs }),
@@ -248,7 +259,8 @@ export const useWikiStore = create<WikiState>((set) => ({
   setEmbeddingConfig: (embeddingConfig) => set({ embeddingConfig }),
   setMultimodalConfig: (multimodalConfig) => set({ multimodalConfig }),
   setOutputLanguage: (outputLanguage) => set({ outputLanguage }),
+  setIngestUpdateMode: (ingestUpdateMode) => set({ ingestUpdateMode }),
   bumpDataVersion: () => set((state) => ({ dataVersion: state.dataVersion + 1 })),
 }))
 
-export type { WikiState, LlmConfig, SearchApiConfig, EmbeddingConfig, MultimodalConfig, OutputLanguage }
+export type { WikiState, LlmConfig, SearchApiConfig, EmbeddingConfig, MultimodalConfig, OutputLanguage, IngestUpdateMode }

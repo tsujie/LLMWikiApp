@@ -40,6 +40,21 @@ export function OutputSection({ draft, setDraft }: Props) {
       </div>
 
       <div className="space-y-2">
+        <Label>Existing Page Update Mode</Label>
+        <p className="text-xs text-muted-foreground">
+          How existing wiki pages (entities, concepts, etc.) are updated when re-ingested from a new or updated source.
+        </p>
+        <select
+          value={draft.ingestUpdateMode}
+          onChange={(e) => setDraft("ingestUpdateMode", e.target.value as "rewrite" | "append")}
+          className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+        >
+          <option value="rewrite">Rewrite whole file (replace body, merge sources)</option>
+          <option value="append">Append only (keep existing body, add new information)</option>
+        </select>
+      </div>
+
+      <div className="space-y-2">
         <Label>{t("settings.sections.output.historyLength")}</Label>
         <p className="text-xs text-muted-foreground">
           {t("settings.sections.output.historyHint")}

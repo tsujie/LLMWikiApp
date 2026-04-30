@@ -17,6 +17,7 @@ import {
   writeSources,
   mergeSourcesLists,
   mergeSourcesIntoContent,
+  appendNewContent,
 } from "./sources-merge"
 
 const WRAP = (fm: string, body = "body\n") => `---\n${fm}\n---\n${body}`
@@ -306,5 +307,91 @@ describe("Regression: the data-loss path in the user's diagnosis", () => {
     expect(page).toContain("body v3")
     expect(page).not.toContain("body v1")
     expect(page).not.toContain("body v2")
+  })
+})
+
+// ── appendNewContent ──────────────────────────────────────────────
+
+describe("appendNewContent — new page (no existing)", () => {
+  it("returns newContent as-is when existingContent is null", () => {
+    const newContent = WRAP('sources: ["[[a.md]]"]', "# Title\n\nNew body.\n")
+    expect(appendNewContent(newContent, null, "a.md")).toBe(newContent)
+  })
+})
+
+describe("appendNewContent — appends only new lines", () => {
+  it("appends unique lines under an attribution heading", () => {
+    const existing = WRAP(
+      'sources: ["[[a.md]]"]',
+      "# Attention\n\nAttention is a mechanism.\n",
+    )
+    const incoming = WRAP(
+      'sources: ["[[b.md]]"]',
+      "# Attention\n\nAttention is a mechanism.\nMulti-head attention splits queries.\n",
+    )
+    const result = appendNewContent(incoming, existing, "b.md")
+
+    // Existing body preserved
+    expect(result).toContain("Attention is a mechanism.")
+    // New line appended
+    expect(result).toContain("Multi-head attention splits queries.")
+    // Attribution heading present
+    expect(result).toMatch(/## Update \d{4}-\d{2}-\d{2} \(from \[\[b\.md\]\]\)/)
+    // Sources merged
+    expect(parseSources(result)).toEqual(["a.md", "b.md"])
+  })
+
+  it("skips entirely duplicate content (only updates sources)", () => {
+    const existing = WRAP(
+      'sources: ["[[a.md]]"]',
+      "# Attention\n\nAttention is a mechanism.\n",
+    )
+    const incoming = WRAP(
+      'sources: ["[[b.md]]"]',
+      "# Attention\n\nAttention is a mechanism.\n",
+    )
+    const result = appendNewContent(incoming, existing, "b.md")
+
+    // No attribution heading — nothing new to append
+    expect(result).not.toContain("## Update")
+    // Sources still merged
+    expect(parseSources(result)).toEqual(["a.md", "b.md"])
+    // Body unchanged
+    expect(result).toContain("Attention is a mechanism.")
+  })
+
+  it("deduplicates case-insensitively", () => {
+    const existing = WRAP(
+      'sources: ["[[a.md]]"]',
+      "# Title\n\nRoPE encodes position.\n",
+    )
+    const incoming = WRAP(
+      'sources: ["[[b.md]]"]',
+      "# Title\n\nrope encodes position.\nRoPE uses rotation matrices.\n",
+    )
+    const result = appendNewContent(incoming, existing, "b.md")
+
+    // The case-different duplicate is NOT appended
+    expect(result).not.toContain("rope encodes position.")
+    // The genuinely new line IS appended
+    expect(result).toContain("RoPE uses rotation matrices.")
+  })
+
+  it("preserves existing frontmatter fields (title, tags, etc.)", () => {
+    const existing = WRAP(
+      'title: My Entity\ntags: [ai]\nsources: ["[[a.md]]"]',
+      "# My Entity\n\nExisting content.\n",
+    )
+    const incoming = WRAP(
+      'title: My Entity Rewritten\ntags: [ml]\nsources: ["[[b.md]]"]',
+      "# My Entity\n\nExisting content.\nBrand new info.\n",
+    )
+    const result = appendNewContent(incoming, existing, "b.md")
+
+    // Existing frontmatter preserved (not replaced by LLM's version)
+    expect(result).toContain("title: My Entity")
+    expect(result).toContain("tags: [ai]")
+    // New content appended
+    expect(result).toContain("Brand new info.")
   })
 })

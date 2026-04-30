@@ -829,19 +829,27 @@ async function writeFileBlocks(
         await writeFile(fullPath, content)
       } else {
         // Content pages (entities / concepts / queries / synthesis /
-        // comparisons / sources summaries): MERGE the sources field
-        // with what's already on disk before overwriting, so pages
-        // that multiple source documents contribute to retain the
-        // full `sources: [...]` history. Without this, every
-        // re-ingest clobbers sources to a single entry and the
-        // source-delete flow would later treat the page as single-
-        // sourced and delete it outright — silent data loss.
+        // comparisons / sources summaries): behavior depends on the
+        // user's ingestUpdateMode setting.
         //
-        // See src/lib/sources-merge.ts for the merge semantics
-        // (case-insensitive dedup, preserves existing order).
-        const { mergeSourcesIntoContent } = await import("./sources-merge")
+        // "rewrite" (default): MERGE the sources field with what's
+        //   already on disk, but replace the body wholesale.
+        // "append": keep the existing body intact, append only
+        //   genuinely new (deduplicated) lines under an H2 heading
+        //   with source + date attribution.
+        //
+        // See src/lib/sources-merge.ts for both merge paths.
+        const { mergeSourcesIntoContent, appendNewContent, parseSources } = await import("./sources-merge")
         const existing = await tryReadFile(fullPath)
-        const toWrite = mergeSourcesIntoContent(content, existing)
+        const updateMode = useWikiStore.getState().ingestUpdateMode
+        const sourceFileName = parseSources(content)[0] ?? ""
+
+        let toWrite: string
+        if (updateMode === "append" && existing) {
+          toWrite = appendNewContent(content, existing, sourceFileName)
+        } else {
+          toWrite = mergeSourcesIntoContent(content, existing)
+        }
         await writeFile(fullPath, toWrite)
       }
       writtenPaths.push(relativePath)

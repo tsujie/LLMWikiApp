@@ -58,6 +58,7 @@ function initialDraft(
   embed: ReturnType<typeof useWikiStore.getState>["embeddingConfig"],
   multimodal: ReturnType<typeof useWikiStore.getState>["multimodalConfig"],
   outputLanguage: ReturnType<typeof useWikiStore.getState>["outputLanguage"],
+  ingestUpdateMode: ReturnType<typeof useWikiStore.getState>["ingestUpdateMode"],
   maxHistoryMessages: number,
   uiLanguage: string,
 ): SettingsDraft {
@@ -87,6 +88,7 @@ function initialDraft(
     searchProvider: search.provider,
     searchApiKey: search.apiKey,
     outputLanguage,
+    ingestUpdateMode,
     maxHistoryMessages,
     uiLanguage,
   }
@@ -104,6 +106,8 @@ export function SettingsView() {
   const setMultimodalConfig = useWikiStore((s) => s.setMultimodalConfig)
   const outputLanguage = useWikiStore((s) => s.outputLanguage)
   const setOutputLanguage = useWikiStore((s) => s.setOutputLanguage)
+  const ingestUpdateMode = useWikiStore((s) => s.ingestUpdateMode)
+  const setIngestUpdateMode = useWikiStore((s) => s.setIngestUpdateMode)
   const maxHistoryMessages = useChatStore((s) => s.maxHistoryMessages)
   const setMaxHistoryMessages = useChatStore((s) => s.setMaxHistoryMessages)
   // Drives the red dot next to the "About" row in the settings
@@ -125,6 +129,7 @@ export function SettingsView() {
       embeddingConfig,
       multimodalConfig,
       outputLanguage,
+      ingestUpdateMode,
       maxHistoryMessages,
       i18n.language,
     ),
@@ -139,6 +144,7 @@ export function SettingsView() {
         embeddingConfig,
         multimodalConfig,
         outputLanguage,
+        ingestUpdateMode,
         maxHistoryMessages,
         i18n.language,
       ),
@@ -149,6 +155,7 @@ export function SettingsView() {
     embeddingConfig,
     multimodalConfig,
     outputLanguage,
+    ingestUpdateMode,
     maxHistoryMessages,
   ])
 
@@ -163,6 +170,7 @@ export function SettingsView() {
       saveEmbeddingConfig,
       saveMultimodalConfig,
       saveOutputLanguage,
+      saveIngestUpdateMode,
     } = await import("@/lib/project-store")
 
     const newLlm = {
@@ -211,6 +219,8 @@ export function SettingsView() {
     await saveMultimodalConfig(newMultimodal)
     setOutputLanguage(draft.outputLanguage as typeof outputLanguage)
     await saveOutputLanguage(draft.outputLanguage as typeof outputLanguage)
+    setIngestUpdateMode(draft.ingestUpdateMode)
+    await saveIngestUpdateMode(draft.ingestUpdateMode)
     setMaxHistoryMessages(draft.maxHistoryMessages)
 
     if (draft.uiLanguage !== i18n.language) {
@@ -226,6 +236,7 @@ export function SettingsView() {
     setSearchApiConfig,
     setEmbeddingConfig,
     setOutputLanguage,
+    setIngestUpdateMode,
     setMaxHistoryMessages,
     outputLanguage,
   ])
