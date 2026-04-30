@@ -763,31 +763,51 @@ function contentMatchesTargetLanguage(content: string, target: string): boolean 
 type SlugIndex = Map<string, string>  // normalizedKey → relative path
 
 /**
- * Recursively collect all .md files under `<projectPath>/wiki/` and
- * build a Map from normalizedSlug (per directory) to the actual
- * relative path. The key includes the directory prefix so files in
- * different subdirectories don't collide.
+ * Map from normalizedSlug (no separators, lowercased) → canonical page
+ * stem (the name as it exists on disk, without .md). Used to remap
+ * LLM-emitted related names to the existing canonical form so
+ * "test-example" becomes "testexample" if "testexample.md" already exists.
  */
-async function buildExistingPageIndex(projectPath: string): Promise<SlugIndex> {
-  const index: SlugIndex = new Map()
+export type NameMap = Map<string, string>
+
+/**
+ * Recursively collect all .md files under `<projectPath>/wiki/` and
+ * build two maps:
+ * 1. SlugIndex: normalizedKey (with dir prefix) → relative path (for file resolution)
+ * 2. NameMap: normalizedSlug (stem only) → canonical stem as on disk (for related remapping)
+ */
+async function buildExistingPageIndex(projectPath: string): Promise<{ slugIndex: SlugIndex; nameMap: NameMap }> {
+  const slugIndex: SlugIndex = new Map()
+  const nameMap: NameMap = new Map()
   try {
     const wikiPath = `${projectPath}/wiki`
     const tree = await listDirectory(wikiPath)
-    collectFiles(tree, "wiki", index)
+    collectFiles(tree, "wiki", slugIndex, nameMap)
   } catch {
     // wiki/ doesn't exist yet — empty index is fine
   }
-  return index
+  return { slugIndex, nameMap }
 }
 
-function collectFiles(nodes: { name: string; path: string; is_dir: boolean; children?: typeof nodes }[], prefix: string, index: SlugIndex): void {
+function collectFiles(
+  nodes: { name: string; path: string; is_dir: boolean; children?: typeof nodes }[],
+  prefix: string,
+  slugIndex: SlugIndex,
+  nameMap: NameMap,
+): void {
   for (const node of nodes) {
     if (node.is_dir && node.children) {
-      collectFiles(node.children, `${prefix}/${node.name}`, index)
+      collectFiles(node.children, `${prefix}/${node.name}`, slugIndex, nameMap)
     } else if (!node.is_dir && node.name.endsWith(".md")) {
       const relativePath = `${prefix}/${node.name}`
-      const key = `${prefix}/${normalizeSlug(node.name)}`
-      index.set(key, relativePath)
+      const slug = normalizeSlug(node.name)
+      const key = `${prefix}/${slug}`
+      slugIndex.set(key, relativePath)
+      // NameMap: normalized stem → canonical stem (first-seen wins)
+      const stem = node.name.replace(/\.md$/i, "")
+      if (!nameMap.has(slug)) {
+        nameMap.set(slug, stem)
+      }
     }
   }
 }
@@ -822,6 +842,120 @@ function resolveIngestPath(relativePath: string, index: SlugIndex): string {
   return relativePath
 }
 
+/**
+ * LLM-assisted append: given an existing wiki page and new LLM-generated
+ * content for the same page, ask the LLM to produce ONLY the new
+ * information that should be appended. The LLM sees both contents and
+ * decides what's genuinely new. The result is appended to the existing
+ * page with source attribution.
+ *
+ * Falls back to the line-level `appendNewContent` if the LLM call fails.
+ */
+async function appendViaLlm(
+  existingContent: string,
+  newContent: string,
+  sourceFileName: string,
+): Promise<string> {
+  const { mergeSourcesLists, parseSources, writeSources, parseRelated, writeRelated, appendNewContent } = await import("./sources-merge")
+
+  // Merge sources AND related regardless of LLM outcome
+  const oldSources = parseSources(existingContent)
+  const newSources = parseSources(newContent)
+  const mergedSources = mergeSourcesLists(oldSources, newSources)
+  let withMergedFrontmatter = writeSources(existingContent, mergedSources)
+
+  const oldRelated = parseRelated(existingContent)
+  const newRelated = parseRelated(newContent)
+  if (oldRelated.length > 0 || newRelated.length > 0) {
+    const mergedRelated = mergeSourcesLists(oldRelated, newRelated)
+    withMergedFrontmatter = writeRelated(withMergedFrontmatter, mergedRelated)
+  }
+
+  // Extract bodies for comparison. Send the FULL existing body
+  // (including previous ## Update sections) so the LLM can see
+  // everything that's already been written and avoid duplicating it.
+  // We strip the update HEADINGS (not their content) from what we
+  // show the LLM so it doesn't echo them back — the system adds
+  // its own attribution heading.
+  const rawExistingBody = existingContent.replace(/^---\n[\s\S]*?\n---\n?/, "").trim()
+  const existingBodyForLlm = rawExistingBody.replace(/^## Update \d{4}-\d{2}-\d{2} \(from \[\[.*?\]\]\)\s*$/gm, "").trim()
+  const newBody = newContent.replace(/^---\n[\s\S]*?\n---\n?/, "").trim()
+
+  // If new body is empty, just return with merged sources
+  if (!newBody) return withMergedFrontmatter
+
+  // Ask the LLM to extract only new information
+  const llmConfig = useWikiStore.getState().llmConfig
+  let llmResult = ""
+
+  const prompt = [
+    "You are a wiki page editor. You will be given an EXISTING wiki page and NEW content generated from a different source.",
+    "Your task: identify information in the NEW content that is NOT already present in the EXISTING page.",
+    "",
+    "Rules:",
+    "- Output ONLY the genuinely new information — facts, details, or insights not covered in the existing page.",
+    "- Do NOT repeat, rephrase, or summarize anything already in the existing page.",
+    "- Do NOT include headings that duplicate existing section headings.",
+    "- Do NOT output the frontmatter or the page title.",
+    "- Do NOT output any '## Update' headings or source attribution lines — the system adds those automatically.",
+    "- If there is NO new information at all, output exactly: NO_NEW_CONTENT",
+    "- Write in the same language and style as the existing page.",
+    "- Use [[wikilink]] syntax for cross-references.",
+    "- Be concise. Only output the new paragraphs/bullet points.",
+  ].join("\n")
+
+  try {
+    await streamChat(
+      llmConfig,
+      [
+        { role: "system", content: prompt },
+        {
+          role: "user",
+          content: [
+            "## EXISTING PAGE",
+            "",
+            existingBodyForLlm,
+            "",
+            "## NEW CONTENT (from a different source)",
+            "",
+            newBody,
+            "",
+            "Output only the genuinely new information, or NO_NEW_CONTENT if everything is already covered.",
+          ].join("\n"),
+        },
+      ],
+      {
+        onToken: (token) => { llmResult += token },
+        onDone: () => {},
+        onError: (err) => {
+          console.warn(`[ingest:append-llm] LLM merge failed: ${err.message}`)
+        },
+      },
+      undefined,
+      { temperature: 0.1 },
+    )
+  } catch (err) {
+    console.warn(`[ingest:append-llm] LLM call failed, falling back to line-level dedup`)
+    return appendNewContent(newContent, existingContent, sourceFileName)
+  }
+
+  const trimmed = llmResult.trim()
+    // Strip any `## Update ...` headings the LLM may have emitted
+    // despite being told not to — we add our own attribution below.
+    .replace(/^##\s*Update\s.*$/gm, "")
+    .trim()
+
+  // No new content — just return with merged sources
+  if (!trimmed || trimmed === "NO_NEW_CONTENT") {
+    return withMergedFrontmatter
+  }
+
+  // Append the LLM-identified new content with attribution
+  const date = new Date().toISOString().slice(0, 10)
+  const attribution = `## Update ${date} (from [[${sourceFileName}]])`
+  return withMergedFrontmatter.trimEnd() + `\n\n${attribution}\n\n${trimmed}\n`
+}
+
 async function writeFileBlocks(
   projectPath: string,
   text: string,
@@ -843,10 +977,9 @@ async function writeFileBlocks(
 
   // Build a slug → actual-path index of existing wiki files so we can
   // fuzzy-match LLM-emitted paths against what's already on disk.
-  // e.g. LLM emits "wiki/entities/test-example.md" but "wiki/entities/testexample.md"
-  // already exists → we write to the existing path instead of creating
-  // a duplicate.
-  const existingIndex = await buildExistingPageIndex(projectPath)
+  // Also builds a nameMap (normalizedSlug → canonical stem) so related
+  // refs like "test-example" get remapped to "testexample" if that's what's on disk.
+  const { slugIndex: existingIndex, nameMap } = await buildExistingPageIndex(projectPath)
 
   for (const { path: relativePath, content: rawContent } of blocks) {
     // Sanitize at the boundary — strip stray code-fence wrappers,
@@ -920,21 +1053,25 @@ async function writeFileBlocks(
         //
         // "rewrite" (default): MERGE the sources field with what's
         //   already on disk, but replace the body wholesale.
-        // "append": keep the existing body intact, append only
-        //   genuinely new (deduplicated) lines under an H2 heading
-        //   with source + date attribution.
+        // "append": keep the existing body intact. Send both existing
+        //   and new content to the LLM to produce an append-only
+        //   update, then write the result. Falls back to line-level
+        //   dedup if the LLM call fails.
         //
-        // See src/lib/sources-merge.ts for both merge paths.
-        const { mergeSourcesIntoContent, appendNewContent, parseSources } = await import("./sources-merge")
+        // See src/lib/sources-merge.ts for the merge helpers.
+        const { mergeSourcesAndRelatedIntoContent, parseSources, remapRelatedNames } = await import("./sources-merge")
+        // Remap related names in the LLM content to canonical forms
+        // before merging, so "test-example" becomes "testexample" if that's on disk.
+        const remappedContent = remapRelatedNames(content, nameMap)
         const existing = await tryReadFile(fullPath)
         const updateMode = useWikiStore.getState().ingestUpdateMode
-        const sourceFileName = parseSources(content)[0] ?? ""
+        const sourceFileName = parseSources(remappedContent)[0] ?? ""
 
         let toWrite: string
         if (updateMode === "append" && existing) {
-          toWrite = appendNewContent(content, existing, sourceFileName)
+          toWrite = await appendViaLlm(existing, remappedContent, sourceFileName)
         } else {
-          toWrite = mergeSourcesIntoContent(content, existing)
+          toWrite = mergeSourcesAndRelatedIntoContent(remappedContent, existing)
         }
         await writeFile(fullPath, toWrite)
       }
@@ -1111,9 +1248,8 @@ export function buildGenerationPrompt(schema: string, purpose: string, index: st
     "  • created  — date in YYYY-MM-DD form (no quotes)",
     "  • updated  — same as created",
     "  • tags     — array of bare strings: `tags: [microbiology, ai]`",
-    "  • related  — array of bare wiki page slugs: `related: [foo, bar-baz]`. Do NOT include",
-    "               `wiki/`, `.md`, or `[[…]]` here — slugs only.",
-    `  • sources  — array of source filenames wrapped in wikilinks; MUST include "[[${sourceFileName}]]".`,
+    `  • related  — array of wiki page slugs wrapped in wikilinks (no .md extension): \`related: ["[[foo]]", "[[bar-baz]]"]\``,
+    `  • sources  — array of source filenames wrapped in wikilinks (keep .md extension); MUST include "[[${sourceFileName}]]".`,
     "",
     "Concrete example of a complete, parseable page (everything between the two `---` lines",
     "is the frontmatter; the heading and prose below are the body):",
@@ -1124,7 +1260,7 @@ export function buildGenerationPrompt(schema: string, purpose: string, index: st
     "    created: 2026-04-29",
     "    updated: 2026-04-29",
     "    tags: [example, demo]",
-    "    related: [related-slug-1, related-slug-2]",
+    `    related: ["[[related-slug-1]]", "[[related-slug-2]]"]`,
     `    sources: ["[[${sourceFileName}]]"]`,
     "    ---",
     "",

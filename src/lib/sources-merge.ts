@@ -17,8 +17,8 @@
  */
 
 /**
- * Strip `[[` / `]]` wikilink wrappers from a source name, if present.
- * `"[[foo.md]]"` → `"foo.md"`, `"foo.md"` → `"foo.md"`.
+ * Strip `[[` / `]]` wikilink wrappers from a name, if present.
+ * `"[[foo]]"` → `"foo"`, `"foo"` → `"foo"`.
  */
 function stripWikilink(s: string): string {
   const m = s.match(/^\[\[(.+?)\]\]$/)
@@ -26,19 +26,27 @@ function stripWikilink(s: string): string {
 }
 
 /**
+ * Strip `.md` extension from a name if present.
+ * `"foo.md"` → `"foo"`, `"foo"` → `"foo"`.
+ */
+function stripMdExtension(s: string): string {
+  return s.replace(/\.md$/i, "")
+}
+
+/**
  * Extract `sources: [...]` from the YAML frontmatter of a wiki page.
  * Returns `[]` when no sources line is found or parsing fails.
  *
- * Handles both single-line form (`sources: ["[[a.md]]", "[[b.md]]"]`)
- * and the multi-line YAML list form (`sources:\n  - "[[a.md]]"`), as
- * well as legacy unlinked forms. Wikilink wrappers and quotes are
- * stripped so callers always receive bare filenames.
+ * Handles both new format (`sources: ["[[a.md]]", "[[b.md]]"]`) and legacy
+ * forms without wikilinks. Wikilink wrappers and quotes are stripped.
+ * The .md extension is preserved so callers receive filenames
+ * (e.g. `"Brigido-batch-001.md"`).
  */
 export function parseSources(content: string): string[] {
   const fmMatch = content.match(/^---\n([\s\S]*?)\n---/)
   const fm = fmMatch ? fmMatch[1] : content
 
-  // Multi-line YAML list form: `sources:\n  - "a.md"\n  - "b.md"`
+  // Multi-line YAML list form
   const multi = fm.match(/^sources:\s*\n((?:[ \t]+-\s+.+\n?)+)/m)
   if (multi) {
     const out: string[] = []
@@ -173,6 +181,151 @@ export function mergeSourcesIntoContent(
   return writeSources(newContent, merged)
 }
 
+// ── Related field merge ───────────────────────────────────────────
+
+/**
+ * Extract `related: [...]` from YAML frontmatter. Returns bare slugs.
+ * Handles inline `related: [foo, bar]` and multi-line YAML list forms.
+ */
+export function parseRelated(content: string): string[] {
+  const fmMatch = content.match(/^---\n([\s\S]*?)\n---/)
+  const fm = fmMatch ? fmMatch[1] : content
+
+  // Multi-line: related:\n  - foo\n  - bar
+  const multi = fm.match(/^related:\s*\n((?:[ \t]+-\s+.+\n?)+)/m)
+  if (multi) {
+    const out: string[] = []
+    for (const line of multi[1].split("\n")) {
+      const m = line.match(/^\s+-\s+["']?(.+?)["']?\s*$/)
+      if (m && m[1]) out.push(stripMdExtension(stripWikilink(m[1].trim())))
+    }
+    return out
+  }
+
+  // Inline: related: [foo, bar-baz] or related: ["[[foo]]", "[[bar]]"]
+  const inline = fm.match(/^related:\s*(\[.*\])\s*$/m)
+  if (!inline) return []
+  const raw = inline[1]
+  const inner = raw.slice(1, -1).trim()
+  if (inner === "") return []
+  // Split on commas that are NOT inside [[ ]]
+  const items: string[] = []
+  let depth = 0
+  let current = ""
+  for (const ch of inner) {
+    if (ch === "[") depth++
+    else if (ch === "]") depth--
+    if (ch === "," && depth === 0) {
+      items.push(current)
+      current = ""
+    } else {
+      current += ch
+    }
+  }
+  if (current.trim()) items.push(current)
+  return items
+    .map((s) => stripMdExtension(stripWikilink(s.trim().replace(/^["']|["']$/g, ""))))
+    .filter((s) => s.length > 0)
+}
+
+/**
+ * Rewrite the `related:` field in frontmatter. Uses wikilink format
+ * `related: ["[[foo]]", "[[bar-baz]]"]` — same style as sources.
+ * Names are written without .md extension.
+ */
+export function writeRelated(content: string, related: string[]): string {
+  const fmMatch = content.match(/^(---\n)([\s\S]*?)(\n---)/)
+  if (!fmMatch) return content
+
+  // Deduplicate using normalized slugs before writing — catches
+  // duplicates already present in the list (e.g. "testexample" and "test-example"
+  // both parsed from existing frontmatter).
+  const seen = new Set<string>()
+  const deduped: string[] = []
+  for (const s of related) {
+    const key = s.toLowerCase().replace(/[-_\s.]+/g, "").replace(/\.md$/i, "")
+    if (seen.has(key)) continue
+    seen.add(key)
+    deduped.push(s)
+  }
+
+  const [, openDelim, fmBody, closeDelim] = fmMatch
+  const serialized = deduped.map((s) => `"[[${stripMdExtension(s)}]]"`).join(", ")
+  const newLine = `related: [${serialized}]`
+
+  // Replace existing inline related field
+  if (/^related:\s*\[.*\]\s*$/m.test(fmBody)) {
+    const rewritten = fmBody.replace(/^related:\s*\[.*\]\s*$/m, newLine)
+    return `${openDelim}${rewritten}${closeDelim}${content.slice(fmMatch[0].length)}`
+  }
+
+  // Replace multi-line form
+  if (/^related:\s*\n((?:[ \t]+-\s+.+\n?)+)/m.test(fmBody)) {
+    const rewritten = fmBody.replace(
+      /^related:\s*\n((?:[ \t]+-\s+.+\n?)+)/m,
+      newLine,
+    )
+    return `${openDelim}${rewritten}${closeDelim}${content.slice(fmMatch[0].length)}`
+  }
+
+  // No related field — insert before closing ---
+  const rewritten = `${fmBody}\n${newLine}`
+  return `${openDelim}${rewritten}${closeDelim}${content.slice(fmMatch[0].length)}`
+}
+
+/**
+ * Merge two related lists using normalized slug comparison to detect
+ * duplicates. e.g. "test-example", "testexample", "Test_Example" are all treated as
+ * the same entry. The first-seen form wins.
+ */
+function mergeRelatedLists(
+  existing: readonly string[],
+  incoming: readonly string[],
+): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const s of [...existing, ...incoming]) {
+    const key = s.toLowerCase().replace(/[-_\s.]+/g, "").replace(/\.md$/i, "")
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(s)
+  }
+  return out
+}
+
+/**
+ * Merge sources AND related fields from newContent into existingContent.
+ * Sources use case-insensitive dedup. Related uses normalized-slug dedup
+ * so "test-example" and "testexample" are recognized as the same page.
+ */
+export function mergeSourcesAndRelatedIntoContent(
+  newContent: string,
+  existingContent: string | null,
+): string {
+  if (!existingContent) return newContent
+
+  // Start with sources merge
+  let result = mergeSourcesIntoContent(newContent, existingContent)
+
+  // Now merge related
+  const oldRelated = parseRelated(existingContent)
+  const newRelated = parseRelated(newContent)
+  if (oldRelated.length === 0 && newRelated.length === 0) return result
+
+  const mergedRelated = mergeRelatedLists(oldRelated, newRelated)
+
+  // Check if related actually changed vs what's in result
+  const currentRelated = parseRelated(result)
+  if (
+    mergedRelated.length === currentRelated.length &&
+    mergedRelated.every((s, i) => s === currentRelated[i])
+  ) {
+    return result
+  }
+
+  return writeRelated(result, mergedRelated)
+}
+
 // ── Append-mode helpers ───────────────────────────────────────────
 
 /**
@@ -274,4 +427,36 @@ export function appendNewContent(
   const appendBlock = `\n\n${attribution}\n\n${uniqueLines.join("\n")}\n`
 
   return withMergedSources.trimEnd() + appendBlock
+}
+
+/**
+ * Remap related names in a page's frontmatter to their canonical forms
+ * using a nameMap (normalizedSlug → canonical stem). If the LLM emits
+ * `related: ["[[test-example]]"]` but the existing page on disk is `testexample.md`,
+ * the nameMap maps `"testexample"` → `"testexample"`, so `"test-example"` (which
+ * normalizes to `"testexample"`) gets remapped to `"testexample"`.
+ *
+ * Names not found in the map are left as-is (new pages that don't
+ * exist yet).
+ */
+export function remapRelatedNames(
+  content: string,
+  nameMap: Map<string, string>,
+): string {
+  const related = parseRelated(content)
+  if (related.length === 0) return content
+
+  let changed = false
+  const remapped = related.map((name) => {
+    const normalized = name.toLowerCase().replace(/[-_\s.]+/g, "").replace(/\.md$/i, "")
+    const canonical = nameMap.get(normalized)
+    if (canonical && canonical !== name) {
+      changed = true
+      return canonical
+    }
+    return name
+  })
+
+  if (!changed) return content
+  return writeRelated(content, remapped)
 }

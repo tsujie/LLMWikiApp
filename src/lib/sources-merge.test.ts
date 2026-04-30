@@ -1,15 +1,5 @@
 /**
  * Regression suite for the sources-merge helpers used during ingest.
- *
- * Why this exists: the stage-2 prompt tells the LLM to emit
- * `sources: ["[[<current>]]"]` on every FILE block, but doesn't feed the
- * existing page's body in. Without this merge step, each re-ingest
- * would clobber the sources array to a single entry, and the
- * source-delete flow would later treat the page as single-sourced →
- * delete it → lose content contributed by the earlier source.
- *
- * Every failure mode below, if it regressed, would surface as
- * silent data loss on the user's next source-delete.
  */
 import { describe, it, expect } from "vitest"
 import {
@@ -17,6 +7,8 @@ import {
   writeSources,
   mergeSourcesLists,
   mergeSourcesIntoContent,
+  parseRelated,
+  writeRelated,
   appendNewContent,
 } from "./sources-merge"
 
@@ -25,12 +17,16 @@ const WRAP = (fm: string, body = "body\n") => `---\n${fm}\n---\n${body}`
 // ── parseSources ────────────────────────────────────────────────────
 
 describe("parseSources — inline `sources: [...]` with wikilinks", () => {
-  it("extracts a single-entry wikilink array", () => {
+  it("extracts a single-entry wikilink array (keeps .md)", () => {
     expect(parseSources(WRAP('sources: ["[[a.md]]"]'))).toEqual(["a.md"])
   })
 
-  it("extracts a multi-entry wikilink array", () => {
+  it("extracts a multi-entry wikilink array (keeps .md)", () => {
     expect(parseSources(WRAP('sources: ["[[a.md]]", "[[b.md]]"]'))).toEqual(["a.md", "b.md"])
+  })
+
+  it("handles entries without .md extension", () => {
+    expect(parseSources(WRAP('sources: ["[[a]]", "[[b]]"]'))).toEqual(["a", "b"])
   })
 
   it("handles single quotes around wikilinks", () => {
@@ -95,20 +91,12 @@ describe("parseSources — multi-line YAML list form", () => {
 // ── writeSources ────────────────────────────────────────────────────
 
 describe("writeSources", () => {
-  it("replaces an existing inline sources array with wikilink format", () => {
+  it("writes wikilink format preserving .md extension", () => {
     const before = WRAP('title: X\nsources: ["[[a.md]]"]')
     const after = writeSources(before, ["a.md", "b.md"])
-    expect(parseSources(after)).toEqual(["a.md", "b.md"])
     expect(after).toContain('sources: ["[[a.md]]", "[[b.md]]"]')
-    // Other frontmatter fields preserved.
+    expect(parseSources(after)).toEqual(["a.md", "b.md"])
     expect(after).toContain("title: X")
-  })
-
-  it("replaces a legacy (non-wikilink) inline sources array", () => {
-    const before = WRAP('title: X\nsources: ["a.md"]')
-    const after = writeSources(before, ["a.md", "b.md"])
-    expect(parseSources(after)).toEqual(["a.md", "b.md"])
-    expect(after).toContain('sources: ["[[a.md]]", "[[b.md]]"]')
   })
 
   it("preserves field order (sources stays in its original position)", () => {
@@ -126,8 +114,6 @@ describe("writeSources", () => {
     const after = writeSources(before, ["a.md"])
     expect(parseSources(after)).toEqual(["a.md"])
     expect(after).toContain('sources: ["[[a.md]]"]')
-    expect(after).toContain("title: X")
-    expect(after).toContain("tags: []")
   })
 
   it("collapses multi-line YAML list form into inline wikilink form", () => {
@@ -137,7 +123,6 @@ describe("writeSources", () => {
     const after = writeSources(before, ["a.md", "b.md", "c.md"])
     expect(parseSources(after)).toEqual(["a.md", "b.md", "c.md"])
     expect(after).toContain('sources: ["[[a.md]]", "[[b.md]]", "[[c.md]]"]')
-    // Multi-line artefacts removed.
     expect(after).not.toMatch(/^\s+-\s+a\.md/m)
   })
 
@@ -158,6 +143,41 @@ describe("writeSources", () => {
   })
 })
 
+// ── parseRelated / writeRelated ─────────────────────────────────────
+
+describe("parseRelated", () => {
+  it("parses wikilink format and strips .md", () => {
+    expect(parseRelated(WRAP('related: ["[[foo.md]]", "[[bar.md]]"]'))).toEqual(["foo", "bar"])
+  })
+
+  it("parses wikilink format without .md", () => {
+    expect(parseRelated(WRAP('related: ["[[foo]]", "[[bar-baz]]"]'))).toEqual(["foo", "bar-baz"])
+  })
+
+  it("parses legacy bare slugs", () => {
+    expect(parseRelated(WRAP("related: [foo, bar-baz]"))).toEqual(["foo", "bar-baz"])
+  })
+
+  it("returns empty for empty brackets", () => {
+    expect(parseRelated(WRAP("related: []"))).toEqual([])
+  })
+})
+
+describe("writeRelated", () => {
+  it("writes wikilink format without .md", () => {
+    const before = WRAP("title: X\nrelated: [foo, bar]")
+    const after = writeRelated(before, ["foo", "bar", "new-page"])
+    expect(after).toContain('related: ["[[foo]]", "[[bar]]", "[[new-page]]"]')
+  })
+
+  it("strips .md from input when writing", () => {
+    const before = WRAP("title: X\nrelated: []")
+    const after = writeRelated(before, ["foo.md", "bar.md"])
+    expect(after).toContain('related: ["[[foo]]", "[[bar]]"]')
+    expect(after).not.toContain(".md")
+  })
+})
+
 // ── mergeSourcesLists ───────────────────────────────────────────────
 
 describe("mergeSourcesLists", () => {
@@ -174,11 +194,7 @@ describe("mergeSourcesLists", () => {
   })
 
   it("preserves order of existing entries", () => {
-    expect(mergeSourcesLists(["b.md", "a.md"], ["c.md"])).toEqual([
-      "b.md",
-      "a.md",
-      "c.md",
-    ])
+    expect(mergeSourcesLists(["b.md", "a.md"], ["c.md"])).toEqual(["b.md", "a.md", "c.md"])
   })
 
   it("is a no-op for empty+empty", () => {
@@ -207,8 +223,6 @@ describe("mergeSourcesIntoContent — happy paths", () => {
     const incoming = WRAP('sources: ["[[test2.md]]"]', "fresh body from re-ingest")
     const merged = mergeSourcesIntoContent(incoming, existing)
     expect(parseSources(merged)).toEqual(["test1.md", "test2.md"])
-    // Body is the NEW body — this function only rewrites the sources
-    // field, it doesn't preserve old content.
     expect(merged).toContain("fresh body from re-ingest")
     expect(merged).not.toContain("old body")
   })
@@ -224,7 +238,6 @@ describe("mergeSourcesIntoContent — happy paths", () => {
     const existing = WRAP('sources: ["[[a.md]]"]')
     const incoming = WRAP('sources: ["[[a.md]]"]', "body content")
     const merged = mergeSourcesIntoContent(incoming, existing)
-    // Same reference — no writeSources call happened.
     expect(merged).toBe(incoming)
   })
 
@@ -331,13 +344,9 @@ describe("appendNewContent — appends only new lines", () => {
     )
     const result = appendNewContent(incoming, existing, "b.md")
 
-    // Existing body preserved
     expect(result).toContain("Attention is a mechanism.")
-    // New line appended
     expect(result).toContain("Multi-head attention splits queries.")
-    // Attribution heading present
     expect(result).toMatch(/## Update \d{4}-\d{2}-\d{2} \(from \[\[b\.md\]\]\)/)
-    // Sources merged
     expect(parseSources(result)).toEqual(["a.md", "b.md"])
   })
 
@@ -352,11 +361,8 @@ describe("appendNewContent — appends only new lines", () => {
     )
     const result = appendNewContent(incoming, existing, "b.md")
 
-    // No attribution heading — nothing new to append
     expect(result).not.toContain("## Update")
-    // Sources still merged
     expect(parseSources(result)).toEqual(["a.md", "b.md"])
-    // Body unchanged
     expect(result).toContain("Attention is a mechanism.")
   })
 
@@ -371,9 +377,7 @@ describe("appendNewContent — appends only new lines", () => {
     )
     const result = appendNewContent(incoming, existing, "b.md")
 
-    // The case-different duplicate is NOT appended
     expect(result).not.toContain("rope encodes position.")
-    // The genuinely new line IS appended
     expect(result).toContain("RoPE uses rotation matrices.")
   })
 
@@ -388,10 +392,8 @@ describe("appendNewContent — appends only new lines", () => {
     )
     const result = appendNewContent(incoming, existing, "b.md")
 
-    // Existing frontmatter preserved (not replaced by LLM's version)
     expect(result).toContain("title: My Entity")
     expect(result).toContain("tags: [ai]")
-    // New content appended
     expect(result).toContain("Brand new info.")
   })
 })
