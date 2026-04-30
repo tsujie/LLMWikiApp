@@ -62,3 +62,16 @@ export function isAbsolutePath(p: string): boolean {
   if (p.startsWith("\\\\") || p.startsWith("//")) return true
   return false
 }
+
+/**
+ * Normalize a filename stem for fuzzy comparison. Strips the `.md`
+ * extension, lowercases, and removes all hyphens, underscores,
+ * spaces, and dots so that `test-example`, `testexample`, `Test_Example`, `test example`,
+ * and `test.example` all collapse to the same key: `"testexample"`.
+ */
+export function normalizeSlug(filename: string): string {
+  return filename
+    .replace(/\.md$/i, "")
+    .toLowerCase()
+    .replace(/[-_\s.]+/g, "")
+}

@@ -5,7 +5,7 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { useChatStore } from "@/stores/chat-store"
 import { useActivityStore } from "@/stores/activity-store"
 import { useReviewStore, type ReviewItem } from "@/stores/review-store"
-import { getFileName, normalizePath } from "@/lib/path-utils"
+import { getFileName, normalizePath, normalizeSlug } from "@/lib/path-utils"
 import { checkIngestCache, saveIngestCache } from "@/lib/ingest-cache"
 import { sanitizeIngestedFileContent } from "@/lib/ingest-sanitize"
 import { withProjectLock } from "@/lib/project-mutex"
@@ -752,6 +752,76 @@ function contentMatchesTargetLanguage(content: string, target: string): boolean 
   return !detectedIsCjk && !["Arabic", "Hindi", "Thai", "Hebrew"].includes(detected)
 }
 
+// ── Fuzzy page-path resolution ────────────────────────────────────
+//
+// The LLM sometimes emits a filename that differs from what's already
+// on disk only by separators or casing (e.g. "test-example.md" vs
+// "testexample.md"). Without resolution we'd create a duplicate file.
+// These helpers build a lightweight index of existing wiki files and
+// redirect the LLM-emitted path to the on-disk match when one exists.
+
+type SlugIndex = Map<string, string>  // normalizedKey → relative path
+
+/**
+ * Recursively collect all .md files under `<projectPath>/wiki/` and
+ * build a Map from normalizedSlug (per directory) to the actual
+ * relative path. The key includes the directory prefix so files in
+ * different subdirectories don't collide.
+ */
+async function buildExistingPageIndex(projectPath: string): Promise<SlugIndex> {
+  const index: SlugIndex = new Map()
+  try {
+    const wikiPath = `${projectPath}/wiki`
+    const tree = await listDirectory(wikiPath)
+    collectFiles(tree, "wiki", index)
+  } catch {
+    // wiki/ doesn't exist yet — empty index is fine
+  }
+  return index
+}
+
+function collectFiles(nodes: { name: string; path: string; is_dir: boolean; children?: typeof nodes }[], prefix: string, index: SlugIndex): void {
+  for (const node of nodes) {
+    if (node.is_dir && node.children) {
+      collectFiles(node.children, `${prefix}/${node.name}`, index)
+    } else if (!node.is_dir && node.name.endsWith(".md")) {
+      const relativePath = `${prefix}/${node.name}`
+      const key = `${prefix}/${normalizeSlug(node.name)}`
+      index.set(key, relativePath)
+    }
+  }
+}
+
+/**
+ * Given an LLM-emitted relative path (e.g. "wiki/entities/jie-xu.md"),
+ * check if an existing file matches by normalized slug. If so, return
+ * the existing file's path. Otherwise return the original path.
+ *
+ * Structural pages (log, index, overview) are never redirected.
+ */
+function resolveIngestPath(relativePath: string, index: SlugIndex): string {
+  // Don't redirect structural pages
+  if (
+    relativePath.endsWith("/log.md") || relativePath === "wiki/log.md" ||
+    relativePath.endsWith("/index.md") || relativePath === "wiki/index.md" ||
+    relativePath.endsWith("/overview.md") || relativePath === "wiki/overview.md"
+  ) {
+    return relativePath
+  }
+
+  // Extract directory + filename
+  const lastSlash = relativePath.lastIndexOf("/")
+  if (lastSlash < 0) return relativePath
+  const dir = relativePath.slice(0, lastSlash)
+  const filename = relativePath.slice(lastSlash + 1)
+  const key = `${dir}/${normalizeSlug(filename)}`
+
+  const existing = index.get(key)
+  if (existing) return existing
+
+  return relativePath
+}
+
 async function writeFileBlocks(
   projectPath: string,
   text: string,
@@ -770,6 +840,13 @@ async function writeFileBlocks(
   const hardFailures: string[] = []
 
   const targetLang = useWikiStore.getState().outputLanguage
+
+  // Build a slug → actual-path index of existing wiki files so we can
+  // fuzzy-match LLM-emitted paths against what's already on disk.
+  // e.g. LLM emits "wiki/entities/test-example.md" but "wiki/entities/testexample.md"
+  // already exists → we write to the existing path instead of creating
+  // a duplicate.
+  const existingIndex = await buildExistingPageIndex(projectPath)
 
   for (const { path: relativePath, content: rawContent } of blocks) {
     // Sanitize at the boundary — strip stray code-fence wrappers,
@@ -810,9 +887,18 @@ async function writeFileBlocks(
       continue
     }
 
-    const fullPath = `${projectPath}/${relativePath}`
+    // Resolve the LLM-emitted path against existing files on disk.
+    // If a fuzzy match exists (e.g. "test-example.md" matches "testexample.md"),
+    // redirect the write to the existing file instead of creating a
+    // duplicate. Structural pages (log, index, overview) are excluded
+    // — they always use their exact path.
+    const resolvedPath = resolveIngestPath(relativePath, existingIndex)
+    const fullPath = `${projectPath}/${resolvedPath}`
+    if (resolvedPath !== relativePath) {
+      console.log(`[ingest] Fuzzy-matched "${relativePath}" → "${resolvedPath}"`)
+    }
     try {
-      if (relativePath === "wiki/log.md" || relativePath.endsWith("/log.md")) {
+      if (resolvedPath === "wiki/log.md" || resolvedPath.endsWith("/log.md")) {
         const existing = await tryReadFile(fullPath)
         const appended = existing ? `${existing}\n\n${content.trim()}` : content.trim()
         await writeFile(fullPath, appended)
@@ -1443,7 +1529,18 @@ export async function executeIngestWrites(
           : content.trim()
         await writeFile(fullPath, appended)
       } else {
-        await writeFile(fullPath, content)
+        // Respect ingestUpdateMode for content pages (same logic as
+        // the main writeFileBlocks path).
+        const updateMode = useWikiStore.getState().ingestUpdateMode
+        const existing = await tryReadFile(fullPath)
+        if (updateMode === "append" && existing) {
+          const { appendNewContent, parseSources } = await import("./sources-merge")
+          const sourceFileName = parseSources(content)[0] ?? ""
+          await writeFile(fullPath, appendNewContent(content, existing, sourceFileName))
+        } else {
+          const { mergeSourcesIntoContent } = await import("./sources-merge")
+          await writeFile(fullPath, mergeSourcesIntoContent(content, existing))
+        }
       }
       writtenPaths.push(fullPath)
     } catch (err) {

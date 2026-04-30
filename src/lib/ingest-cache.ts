@@ -1,5 +1,6 @@
 import { readFile, writeFile, fileExists } from "@/commands/fs"
 import { normalizePath, isAbsolutePath } from "@/lib/path-utils"
+import { useWikiStore } from "@/stores/wiki-store"
 
 /**
  * SHA256-based ingest cache.
@@ -11,6 +12,10 @@ interface CacheEntry {
   hash: string
   timestamp: number
   filesWritten: string[]
+  /** The ingestUpdateMode that was active when this entry was written.
+   *  A mode change invalidates the cache so the write path re-runs
+   *  with the new merge strategy (rewrite vs append). */
+  updateMode?: string
 }
 
 interface CacheData {
@@ -70,6 +75,17 @@ export async function checkIngestCache(
   const currentHash = await sha256(sourceContent)
   if (entry.hash !== currentHash) return null
 
+  // Invalidate cache if the ingestUpdateMode changed since the entry
+  // was written. Switching from "rewrite" to "append" (or vice versa)
+  // requires the write path to re-run with the new merge strategy.
+  const currentMode = useWikiStore.getState().ingestUpdateMode
+  if ((entry.updateMode ?? "rewrite") !== currentMode) {
+    console.log(
+      `[ingest-cache] cache miss for ${sourceFileName}: updateMode changed (${entry.updateMode ?? "rewrite"} → ${currentMode})`,
+    )
+    return null
+  }
+
   const pp = normalizePath(projectPath)
   for (const filePath of entry.filesWritten) {
     const fullPath = isAbsolutePath(filePath)
@@ -108,6 +124,7 @@ export async function saveIngestCache(
     hash,
     timestamp: Date.now(),
     filesWritten,
+    updateMode: useWikiStore.getState().ingestUpdateMode,
   }
   await saveCache(projectPath, { entries: newEntries })
 }
