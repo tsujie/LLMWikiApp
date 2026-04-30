@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react"
+import { useState, useCallback, useEffect } from "react"
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from "@/components/ui/dialog"
@@ -43,6 +43,14 @@ export function SlackIngestDialog({ open: isOpen, onOpenChange }: SlackIngestDia
   const [summary, setSummary] = useState<string | null>(null)
 
   const project = useWikiStore((s) => s.project)
+
+  // Reset progress state when dialog reopens
+  useEffect(() => {
+    if (isOpen) {
+      setProgressLog([])
+      setSummary(null)
+    }
+  }, [isOpen])
 
   // ── Source row helpers ────────────────────────────────────────
 
@@ -305,14 +313,12 @@ export function SlackIngestDialog({ open: isOpen, onOpenChange }: SlackIngestDia
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={ingesting}>
-            {summary ? "Close" : "Cancel"}
+            Close
           </Button>
-          {!summary && (
-            <Button onClick={handleIngest} disabled={!canIngest}>
-              {ingesting && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
-              {ingesting ? "Ingesting..." : "Start Ingest"}
-            </Button>
-          )}
+          <Button onClick={handleIngest} disabled={!canIngest}>
+            {ingesting && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
+            {ingesting ? "Ingesting..." : "Start Ingest"}
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
