@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from "react"
 import { open } from "@tauri-apps/plugin-dialog"
 import { invoke } from "@tauri-apps/api/core"
-import { Plus, FileText, RefreshCw, BookOpen, Trash2, Folder, ChevronRight, ChevronDown } from "lucide-react"
+import { Plus, FileText, RefreshCw, BookOpen, Trash2, Folder, ChevronRight, ChevronDown, MessageSquare } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { useWikiStore } from "@/stores/wiki-store"
@@ -25,6 +25,7 @@ import {
   collectAllFilesIncludingDot,
   decideDeleteClick,
 } from "@/lib/sources-tree-delete"
+import { SlackIngestDialog } from "@/components/sources/slack-ingest-dialog"
 
 export function SourcesView() {
   const { t } = useTranslation()
@@ -37,6 +38,7 @@ export function SourcesView() {
   const [sources, setSources] = useState<FileNode[]>([])
   const [importing, setImporting] = useState(false)
   const [ingestingPath, setIngestingPath] = useState<string | null>(null)
+  const [slackDialogOpen, setSlackDialogOpen] = useState(false)
   /**
    * Path of the source-tree node currently in "click again to
    * confirm delete" state. Lifted up here (rather than living
@@ -492,6 +494,10 @@ export function SourcesView() {
             <Plus className="mr-1 h-4 w-4" />
             {t("sources.importFolder", "Folder")}
           </Button>
+          <Button size="sm" onClick={() => setSlackDialogOpen(true)} disabled={importing}>
+            <MessageSquare className="mr-1 h-4 w-4" />
+            Slack
+          </Button>
         </div>
       </div>
 
@@ -531,6 +537,8 @@ export function SourcesView() {
       <div className="border-t px-4 py-2 text-xs text-muted-foreground">
         {t("sources.sourceCount", { count: countFiles(sources) })}
       </div>
+
+      <SlackIngestDialog open={slackDialogOpen} onOpenChange={setSlackDialogOpen} />
     </div>
   )
 }
