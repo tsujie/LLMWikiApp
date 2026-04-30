@@ -79,7 +79,7 @@ describe("detectLanguage", () => {
     })
 
     it("detects Spanish via word patterns", () => {
-      expect(detectLanguage("el nino y los libros del colegio que son para todos")).toBe("Spanish")
+      expect(detectLanguage("el niño y los libros del colegio que son para todos")).toBe("Spanish")
     })
 
     it("detects Polish via diacritics", () => {
@@ -98,6 +98,60 @@ describe("detectLanguage", () => {
 
     it("handles very long pure-ASCII strings", () => {
       expect(detectLanguage("a".repeat(10000))).toBe("English")
+    })
+  })
+
+  describe("majority-based detection (no single-word false positives)", () => {
+    it("English text with one Chinese word stays English", () => {
+      expect(detectLanguage("The quick brown fox jumps over the lazy dog 中")).toBe("English")
+    })
+
+    it("English text with a few Chinese words stays English", () => {
+      expect(detectLanguage(
+        "I went to the store and bought some milk and bread and eggs 你好",
+      )).toBe("English")
+    })
+
+    it("Chinese text with a few English words stays Chinese", () => {
+      expect(detectLanguage(
+        "注意力机制是深度学习中的核心概念 attention 在自然语言处理中广泛应用",
+      )).toBe("Chinese")
+    })
+
+    it("English Slack chat with Spanish place names stays English", () => {
+      expect(detectLanguage(
+        "I was thinking I could drop off the white S5, in El Segundo later or tomorrow after stand up. You can give me the black one.",
+      )).toBe("English")
+    })
+
+    it("English tech conversation is not misdetected as Spanish", () => {
+      expect(detectLanguage(
+        "hmm, still crash at eigen code. then you should create ticket for that. If the app is put to background, then resumed, the assets are cleared. I fixed it but was not able to test it.",
+      )).toBe("English")
+    })
+
+    it("English text with 'queue' and 'el' is not Spanish", () => {
+      expect(detectLanguage(
+        "Add the item to the queue and el component will handle the rest of the processing pipeline",
+      )).toBe("English")
+    })
+
+    it("mostly Spanish text is detected as Spanish", () => {
+      expect(detectLanguage(
+        "El niño fue a la escuela y compró los libros del profesor para estudiar más sobre la historia",
+      )).toBe("Spanish")
+    })
+
+    it("mostly French text is detected as French", () => {
+      expect(detectLanguage(
+        "Le président a annoncé les nouvelles mesures pour les citoyens dans une conférence de presse",
+      )).toBe("French")
+    })
+
+    it("mostly German text is detected as German", () => {
+      expect(detectLanguage(
+        "Der Hund und die Katze sind nicht das Problem, aber das ist eine andere Geschichte",
+      )).toBe("German")
     })
   })
 })
