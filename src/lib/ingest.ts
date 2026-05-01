@@ -593,7 +593,7 @@ async function autoIngestImpl(
 
   // ── Step 3: Write files ───────────────────────────────────────
   activity.updateItem(activityId, { detail: "Writing files..." })
-  const { writtenPaths, warnings: writeWarnings, hardFailures } = await writeFileBlocks(pp, generation)
+  const { writtenPaths, warnings: writeWarnings, hardFailures } = await writeFileBlocks(pp, generation, fileName)
 
   // Surface parser / writer warnings to the activity panel so users
   // don't have to open devtools to find out a block was dropped.
@@ -959,6 +959,7 @@ async function appendViaLlm(
 async function writeFileBlocks(
   projectPath: string,
   text: string,
+  sourceFileName?: string,
 ): Promise<{ writtenPaths: string[]; warnings: string[]; hardFailures: string[] }> {
   const { blocks, warnings: parseWarnings } = parseFileBlocks(text)
   const warnings = [...parseWarnings]
@@ -1065,11 +1066,15 @@ async function writeFileBlocks(
         const remappedContent = remapRelatedNames(content, nameMap)
         const existing = await tryReadFile(fullPath)
         const updateMode = useWikiStore.getState().ingestUpdateMode
-        const sourceFileName = parseSources(remappedContent)[0] ?? ""
+        // Use the actual source file name passed from autoIngestImpl,
+        // not the first entry in the sources frontmatter (which the LLM
+        // may have set to batch-001 for every page regardless of which
+        // batch is actually being ingested).
+        const effectiveSourceFileName = sourceFileName ?? parseSources(remappedContent)[0] ?? ""
 
         let toWrite: string
         if (updateMode === "append" && existing) {
-          toWrite = await appendViaLlm(existing, remappedContent, sourceFileName)
+          toWrite = await appendViaLlm(existing, remappedContent, effectiveSourceFileName)
         } else {
           toWrite = mergeSourcesAndRelatedIntoContent(remappedContent, existing)
         }
